@@ -1,0 +1,61 @@
+# 会場のランキングの表を、サーバーから取ってきて GitHub Pages に出す。
+# 10 分おき。中身が変わった時だけ出す。リポジトリには表を置かない（履歴に名前を残さない）。
+# 正本は麻雀の本体のリポジトリの Server/rank/pages/table.yml。
+name: table
+on:
+  schedule:
+    - cron: '4-59/10 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+env:
+  SRC: https://namake-rank.namake-mahjong.workers.dev/table.json
+  LIVE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/rank.json
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v7
+      - name: fetch
+        id: t
+        run: |
+          set -eu
+          curl -fsS --retry 3 --max-time 20 "$SRC" -o new.json
+          jq -e '.v == 1 and (.rank | type == "array") and (.st | type == "object")' new.json > /dev/null
+          changed=1
+          if [ "${{ github.event_name }}" = "schedule" ] && curl -fsS --max-time 20 "$LIVE?t=$(date +%s)" -o cur.json; then
+            if [ "$(jq -cS 'del(.at)' new.json)" = "$(jq -cS 'del(.at)' cur.json 2>/dev/null)" ]; then changed=0; fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - name: site
+        if: steps.t.outputs.changed == '1'
+        run: |
+          set -eu
+          mkdir -p _site
+          if [ -d public ]; then cp -r public/. _site/; fi
+          cp new.json _site/rank.json
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.t.outputs.changed == '1'
+        with:
+          path: _site
+          include-hidden-files: true
+      - uses: actions/deploy-pages@v5
+        if: steps.t.outputs.changed == '1'
+      # 60 日うごきの無いリポジトリは時刻で動く仕事が止められる＝自分で「有効」を押し直して止められないようにする
+      - name: keepalive
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/table.yml/enable" || true
